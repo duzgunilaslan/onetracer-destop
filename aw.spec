@@ -81,6 +81,20 @@ if not codesign_identity:
 aw_core_path = Path(os.path.dirname(aw_core.__file__))
 restx_path = Path(os.path.dirname(flask_restx.__file__))
 
+# Bundle libexpat for compatibility with older macOS versions
+# On macOS 15+, system libexpat is in shared cache and pyexpat references
+# symbols that don't exist on older macOS. Bundling homebrew's libexpat fixes this.
+_libexpat_candidates = [
+    Path("/opt/homebrew/opt/expat/lib/libexpat.1.dylib"),
+    Path("/usr/local/opt/expat/lib/libexpat.1.dylib"),
+]
+_libexpat = next((p for p in _libexpat_candidates if p.exists()), None)
+_extra_binaries = [(_libexpat, ".")] if _libexpat else []
+if _libexpat:
+    print(f"Bundling libexpat from {_libexpat}")
+else:
+    print("WARNING: libexpat not found, app may not work on older macOS")
+
 aws_location = Path("aw-server")
 aw_server_rust_location = Path("aw-server-rust")
 aw_server_rust_bin = aw_server_rust_location / "target/package/aw-server-rust"
@@ -105,10 +119,16 @@ if not aw_server_rust_bin.exists():
 aw_qt_a = build_analysis(
     "aw-qt",
     aw_qt_location,
-    binaries=[(aw_server_rust_bin, "."), (aw_sync_bin, ".")] if not skip_rust else [],
+    binaries=([(aw_server_rust_bin, "."), (aw_sync_bin, ".")] if not skip_rust else []) + _extra_binaries,
     datas=[
         (aw_qt_location / "resources/aw-qt.desktop", "aw_qt/resources"),
         (aw_qt_location / "media", "aw_qt/media"),
+    ],
+    hiddenimports=[
+        "aw_qt.login_dialog",
+        "aw_qt.onetracker_sync",
+        "aw_client",
+        "aw_client.queries",
     ],
 )
 aw_server_a = build_analysis(
