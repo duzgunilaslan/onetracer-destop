@@ -108,13 +108,18 @@ def main(
     )
 
     manager = Manager(testing=testing)
-    manager.autostart(_autostart_modules)
+    # autostart is deferred to trayicon.run() so it happens AFTER login
 
     if not no_gui and not interactive_cli:
         from . import trayicon  # pylint: disable=import-outside-toplevel
 
         # run the trayicon, wait for signal to quit
-        error_code = trayicon.run(manager, testing=testing, port=config.port)
+        error_code = trayicon.run(
+            manager,
+            testing=testing,
+            port=config.port,
+            autostart_modules=_autostart_modules,
+        )
     elif interactive_cli:
         # just an experiment, don't really see the use right now
         _interactive_cli(manager)

@@ -21,8 +21,12 @@ from PyQt6.QtWidgets import (
 )
 
 from .manager import Manager, Module
+from .login_dialog import get_or_login, clear_auth, load_auth
+from .onetracker_sync import SyncWorker
 
 logger = logging.getLogger(__name__)
+
+_sync_worker: Optional[SyncWorker] = None
 
 
 def get_env() -> Dict[str, str]:
@@ -83,6 +87,7 @@ class TrayIcon(QSystemTrayIcon):
         parent: Optional[QWidget] = None,
         testing: bool = False,
         port: Optional[int] = None,
+        sync_worker: Optional["SyncWorker"] = None,
     ) -> None:
         QSystemTrayIcon.__init__(self, icon, parent)
         self._parent = parent  # QSystemTrayIcon also tries to save parent info but it screws up the type info
@@ -91,6 +96,7 @@ class TrayIcon(QSystemTrayIcon):
         self.manager = manager
         self.testing = testing
         self._restart_timestamps: Dict[str, List[float]] = {}
+        self._sync_worker = sync_worker
 
         if port is None:
             port = 5666 if testing else 5600
@@ -135,6 +141,17 @@ class TrayIcon(QSystemTrayIcon):
 
         modulesMenu = menu.addMenu("Modules")
         self._build_modulemenu(modulesMenu)
+
+        menu.addSeparator()
+
+        # OneTracker section
+        email, _ = load_auth()
+        if email:
+            ot_label = menu.addAction(f"OneTracker: {email}")
+            ot_label.setEnabled(False)
+            menu.addAction("Çıkış Yap", lambda: self._onetracker_logout())
+        else:
+            menu.addAction("OneTracker'a Giriş Yap", lambda: self._onetracker_login())
 
         menu.addSeparator()
         menu.addAction(
@@ -227,6 +244,38 @@ class TrayIcon(QSystemTrayIcon):
 
         QtCore.QTimer.singleShot(5000, check_module_status)
 
+    def _onetracker_login(self) -> None:
+        global _sync_worker
+        email, token = get_or_login(self._parent)
+        if email and token:
+            if _sync_worker is not None:
+                _sync_worker.stop()
+            _sync_worker = SyncWorker(email)
+            _sync_worker.start()
+            self._sync_worker = _sync_worker
+            self._build_rootmenu()  # menüyü yenile
+            self.showMessage(
+                "OneTracker",
+                f"{email} olarak giriş yapıldı. Sync başlatıldı.",
+                QSystemTrayIcon.MessageIcon.Information,
+                4000,
+            )
+
+    def _onetracker_logout(self) -> None:
+        global _sync_worker
+        if _sync_worker is not None:
+            _sync_worker.stop()
+            _sync_worker = None
+            self._sync_worker = None
+        clear_auth()
+        self._build_rootmenu()  # menüyü yenile
+        self.showMessage(
+            "OneTracker",
+            "Çıkış yapıldı.",
+            QSystemTrayIcon.MessageIcon.Information,
+            3000,
+        )
+
     def _build_modulemenu(self, moduleMenu: QMenu) -> None:
         moduleMenu.clear()
 
@@ -255,18 +304,17 @@ class TrayIcon(QSystemTrayIcon):
                 add_module_menuitem(module)
 
 
-def exit(manager: Manager) -> None:
-    # TODO: Do cleanup actions
-    # TODO: Save state for resume
+def exit(manager: Manager, sync_worker: Optional[SyncWorker] = None) -> None:
     print("Shutdown initiated, stopping all services...")
+    if sync_worker is not None:
+        sync_worker.stop()
+    elif _sync_worker is not None:
+        _sync_worker.stop()
     manager.stop_all()
-    # Terminate entire process group, just in case.
-    # os.killpg(0, signal.SIGINT)
-
     QApplication.quit()
 
 
-def run(manager: Manager, testing: bool = False, port: Optional[int] = None) -> Any:
+def run(manager: Manager, testing: bool = False, port: Optional[int] = None, autostart_modules: Optional[List[str]] = None) -> Any:
     logger.info("Creating trayicon...")
     # print(QIcon.themeSearchPaths())
 
@@ -333,7 +381,20 @@ def run(manager: Manager, testing: bool = False, port: Optional[int] = None) -> 
     else:
         icon = QIcon("icons:logo.png")
 
-    trayIcon = TrayIcon(manager, icon, widget, testing=testing, port=port)
+    # 1) Login — token varsa atla, yoksa dialog göster
+    global _sync_worker
+    email, token = get_or_login(widget)
+
+    # 2) Watchers'ı başlat (login sonrası)
+    if autostart_modules is not None:
+        manager.autostart(autostart_modules)
+
+    # 3) Sync worker başlat
+    if email and token:
+        _sync_worker = SyncWorker(email)
+        _sync_worker.start()
+
+    trayIcon = TrayIcon(manager, icon, widget, testing=testing, port=port, sync_worker=_sync_worker)
     trayIcon.show()
 
     # Re-apply tooltip after show() to ensure it registers with the
